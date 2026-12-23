@@ -1,0 +1,21 @@
+# 1404 setup. Run in PowerShell:  irm 1404.io/setup.txt | iex
+# Asks for a setup code, then downloads and installs. Without the code nothing is installed.
+& {
+  $ErrorActionPreference = 'Stop'
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $code = if ($env:AK_CODE) { $env:AK_CODE } else { Read-Host 'Setup code' }
+  $code = ($code.ToUpper() -replace '[^A-Z0-9]', '')
+  Write-Host 'Downloading...'
+  $blob = if ($env:AK_BLOB) { [IO.File]::ReadAllBytes($env:AK_BLOB) } else { (New-Object Net.WebClient).DownloadData('https://1404.io/setup.bin') }
+  if ([Text.Encoding]::ASCII.GetString($blob, 0, 8) -ne 'Salted__') { throw 'The download is not what was expected. Tell Holden.' }
+  $salt = New-Object byte[] 8; [Array]::Copy($blob, 8, $salt, 0, 8)
+  $kdf = New-Object Security.Cryptography.Rfc2898DeriveBytes ([Text.Encoding]::UTF8.GetBytes($code)), $salt, 200000, ([Security.Cryptography.HashAlgorithmName]::SHA256)
+  $aes = [Security.Cryptography.Aes]::Create(); $aes.Key = $kdf.GetBytes(32); $aes.IV = $kdf.GetBytes(16)
+  try { $zip = $aes.CreateDecryptor().TransformFinalBlock($blob, 16, $blob.Length - 16) } catch { $zip = $null }
+  if (-not $zip -or $zip.Length -lt 4 -or $zip[0] -ne 0x50 -or $zip[1] -ne 0x4B) { Write-Host 'That code did not work. Check it and run the command again.' -ForegroundColor Red; return }
+  $z = Join-Path $env:TEMP 'assistant-kit.zip'; [IO.File]::WriteAllBytes($z, $zip)
+  $dest = if ($env:AK_DEST) { $env:AK_DEST } else { Join-Path $env:USERPROFILE 'assistant-kit' }
+  Expand-Archive $z $dest -Force; Remove-Item $z
+  Write-Host "Unpacked to $dest"
+  if (-not $env:AK_NORUN) { & powershell -ExecutionPolicy Bypass -File (Join-Path $dest 'install.ps1') }
+}
